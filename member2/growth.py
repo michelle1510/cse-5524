@@ -55,7 +55,7 @@ def pca_axes(mask):
     m = X.mean(axis=0)
     Y = X - m
     K = np.cov(Y, rowvar=False)
-    V, U = np.linalg.eig(K)
+    V, U = np.linalg.eigh(K)        # K is symmetric -> real eigenvalues/vectors
     order = np.argsort(V)[::-1]
     V, U = V[order], U[:, order]
     Y_rot = Y @ U
@@ -77,7 +77,8 @@ def measure(mask, px_per_mm=None):
         centroid_x=float(m[0]), centroid_y=float(m[1]),
         pca_length=float(extent[0]),                 # along the major axis
         pca_width=float(extent[1]),                  # along the minor axis
-        orientation_deg=float(np.degrees(np.arctan2(U[1, 0], U[0, 0]))),
+        # an axis has no direction, so fold the angle into [-90, 90)
+        orientation_deg=float((np.degrees(np.arctan2(U[1, 0], U[0, 0])) + 90) % 180 - 90),
     )
     for k, v in enumerate(similitude_moments(mask)):
         d[f"sim_moment_{k+1}"] = v
