@@ -11,9 +11,13 @@ plant's size and shape change over time.
 ```
 cse-5524/
 ├── CVPPP_pics/                  # Input frames (CVPPP dataset, ara2012 plant01, frames 01–13)
+├── member1/
+│   ├── segmentation.py          # Plant segmentation and boundary extraction
+│   ├── run_segmentation.py      # Standalone segmentation and annotation evaluation
+│   └── test_segmentation.py     # Segmentation and pipeline integration tests
 ├── member2/
 │   ├── registration.py          # Harris corners -> NCC template search -> DLT homography -> warp
-│   ├── growth.py                # Placeholder segmentation + growth/shape measurements
+│   ├── growth.py                # Growth/shape measurements (and old placeholder segmenter)
 │   └── run_pipeline.py          # End-to-end script: segment -> register -> measure -> save
 └── outputs/
     ├── growth_measurements.csv  # One row of measurements per frame
@@ -23,33 +27,41 @@ cse-5524/
 
 ## Setup
 
-Python 3 with:
+Create and activate a Python 3 virtual environment, then install dependencies:
 
 ```bash
-pip install numpy scipy scikit-image matplotlib pillow
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install numpy scipy scikit-image matplotlib pillow
 ```
+
+If `venv` already exists, activate it rather than recreating it.
 
 ## Running
 
 From the repository root:
 
 ```bash
-python3 member2/run_pipeline.py
+python member2/run_pipeline.py
 ```
 
 The script reads every `CVPPP_pics/*_rgb.png` in sorted order, prints one line per
 frame (area, number of matches, registration RMSE before and after), and writes
-the results to `outputs/`. It takes about 45 seconds.
+the results to `outputs/`, overwriting files with the same names. It takes
+about 45 seconds.
 
 ## Pipeline
 
-1. **Segmentation** (`growth.placeholder_segment`): keep pixels with G − R > 35,
-   then label connected components and drop those under 200 px. Leaves have
-   G − R of about 30–80, the yellow moss that grows on the soil in later frames
-   has G ≈ R, and the soil, pot and tray are red/brown (G − R < 0). All remaining
-   components are kept, because thin stems are often missed and leaves can come
-   out disconnected.
-   *This is a stand-in until Member 1's segmentation is ready.*
+1. **Segmentation** (`member1.segmentation.segment`): 
+  - apply Gaussian smoothing,
+    threshold normalized green-minus-red color, 
+    remove small connected components, 
+    fill small enclosed holes. 
+  Separate leaves are retained rather than keeping only the largest component--each frame's mask is warped and used for growth measurements and boundary plots.
+  - The normalized threshold reduces sensitivity to uniform lighting changes.
+   Its default of 0.16 was chosen by visually inspecting the first and last
+   supplied frames, NOT validated against annotations. 
+  - Green backgrounds, non-green plants, strong shadows, and clipped highlights may cause errors.
 2. **Registration** (`registration.register`), mapping frame *k* into frame 1:
    - Harris corners on frame 1, restricted to the **background**. The plant
      mask is dilated by 10 px and excluded, so features come from the static pot
@@ -84,7 +96,10 @@ the results to `outputs/`. It takes about 45 seconds.
 | `n_matches` | NCC matches used to fit the homography |
 | `reg_rmse_before`, `reg_rmse_after` | RMSE (px) of the matched points before and after applying the homography |
 
-## Current results (ara2012 plant01, 13 frames)
+## Previous results using the placeholder segmenter (ara2012 plant01, 13 frames)
+
+These are historical results from the old placeholder, not the current
+segmentation. Re-run the pipeline for current measurements.
 
 - **Registration:** match RMSE drops from about **6–8 px** to about **0.5–0.8 px**,
   using 15–193 matches per frame.
@@ -95,10 +110,54 @@ the results to `outputs/`. It takes about 45 seconds.
 
 See `outputs/growth_curves.png` and `outputs/registered_boundaries.png` for the plots.
 
-## Integrating Member 1's segmentation
+## Standalone segmentation
 
-Replace the calls to `placeholder_segment(rgb)` in `member2/run_pipeline.py` with
-Member 1's function. It needs to take an RGB `uint8` array of shape `(H, W, 3)`
-and return a boolean mask of shape `(H, W)` that is `True` on plant pixels.
-Nothing else needs to change. The same mask is used both to exclude the plant
-from registration features and for the measurements.
+From the repository root with the virtual environment active:
+
+```bash
+python member1/run_segmentation.py segment CVPPP_pics/ara2012_plant01_frame01_rgb.png --output-dir member1/results
+```
+
+This saves a binary mask (white plant, black background), a binary inner
+boundary, and a red boundary overlay. `plant_boundary(mask)` in
+`member1/segmentation.py` also returns a boolean boundary mask.
+The segmentation and evaluation commands accept `--threshold` to adjust the
+normalized color threshold; the integrated pipeline uses the default. Use
+held-out annotated images when comparing thresholds to avoid overstating accuracy.
+
+## Evaluating against manual annotations
+
+Create a single-channel PNG mask for each test image with plant pixels white
+(255 or 1) and background black (0), at the original image dimensions. Use
+manually annotated masks, not masks generated by this segmenter. Create a CSV
+manifest, for example `member1/manifest.csv`:
+
+```csv
+image,mask,lighting
+../CVPPP_pics/ara2012_plant01_frame01_rgb.png,annotations/frame01.png,normal
+../CVPPP_pics/ara2012_plant01_frame02_rgb.png,annotations/frame02.png,dim
+```
+
+Paths are relative to the manifest. Label lighting according to the actual
+capture conditions; collect images and annotations across the conditions you
+want to compare. Run:
+
+```bash
+python member1/run_segmentation.py evaluate member1/manifest.csv --output-dir member1/evaluation
+```
+
+`evaluation.csv` reports per-image IoU, Dice, precision, recall, and false
+positive/negative pixel counts for the raw threshold, Gaussian-filtered
+threshold, and final cleaned mask. `lighting_summary.csv` reports the
+unweighted per-image mean for each stage and lighting label. Compare stages to
+see whether filtering and noise removal improve agreement; fewer false
+positives alone does not establish better segmentation if plant pixels are
+also lost. For empty masks, IoU and Dice are 1 when both are empty; precision
+or recall is 1 when its denominator is zero. No accuracy claim can be made
+until real manual annotations are evaluated.
+
+Run segmentation and integration tests with:
+
+```bash
+python -m unittest discover -s member1 -p 'test_*.py' -v
+```

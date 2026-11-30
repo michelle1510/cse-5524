@@ -4,7 +4,7 @@ End-to-end starter for Team Member 2.
     cd cse-5524
     python member2/run_pipeline.py
 
-For every frame: segment (placeholder) -> register to frame 1 using
+For every frame: segment -> register to frame 1 using
 background-only features -> warp mask -> measure growth. Writes a CSV and
 figures to outputs/.
 """
@@ -20,11 +20,13 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
-from growth import measure, placeholder_segment  # noqa: E402
+from member1.segmentation import segment  # noqa: E402
+from growth import measure  # noqa: E402
 from registration import register, warp_to_ref  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES = sorted(glob.glob(os.path.join(ROOT, "CVPPP_pics", "*_rgb.png")))
 OUT = os.path.join(ROOT, "outputs")
 os.makedirs(OUT, exist_ok=True)
@@ -39,7 +41,9 @@ def load(path):
 
 def main():
     ref_rgb, ref_gray = load(FRAMES[0])
-    ref_mask = placeholder_segment(ref_rgb)
+    ref_mask = segment(ref_rgb)
+    if not ref_mask.any():
+        raise ValueError(f"No plant pixels detected in reference frame: {FRAMES[0]}")
     # Features only from the static background (not the growing plant):
     # dilate the plant mask and take everything outside it.
     ref_bg = ~binary_dilation(ref_mask, iterations=10)
@@ -47,13 +51,17 @@ def main():
     rows, overlays = [], []
     for k, path in enumerate(FRAMES):
         rgb, gray = load(path)
-        mask = placeholder_segment(rgb)
+        mask = segment(rgb)
+        if not mask.any():
+            raise ValueError(f"No plant pixels detected in frame: {path}")
         if k == 0:
             H, info = np.eye(3), dict(n_matches=0, rmse_before=0.0, rmse_after=0.0)
         else:
             H, info = register(ref_gray, gray, ref_bg)
         mask_reg = warp_to_ref(mask, H, ref_gray.shape)
         rgb_reg = warp_to_ref(rgb, H, ref_rgb.shape)
+        if not mask_reg.any():
+            raise ValueError(f"No plant pixels remain after registering frame: {path}")
 
         m = measure(mask_reg)
         m.update(frame=k + 1, file=os.path.basename(path),
