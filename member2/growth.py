@@ -1,35 +1,36 @@
 """
-Growth / shape measurements on a binary plant mask (Team Member 2).
+Segmentation stand-in and growth measurements on a binary plant mask
+(Team Member 2).
 
 `placeholder_segment` is ONLY a stand-in until Team Member 1's segmentation
 is ready -- swap it out for their function.
 """
 import numpy as np
-from scipy import ndimage as ndi
-from skimage.color import rgb2hsv
-from skimage.measure import find_contours, perimeter
-from skimage.morphology import convex_hull_image, disk, remove_small_objects
+from skimage.measure import label, regionprops, regionprops_table
 
 
-def placeholder_segment(rgb):
-    """HSV hue threshold + cleanup. Replace with Member 1's segmentation.
+def placeholder_segment(rgb, thresh=35, min_area=200):
+    """Threshold + connected components. Replace with Member 1's segmentation.
 
-    Leaves have hue ~90-100 deg; the moss that grows on the soil in later
-    frames is yellower (~60-75 deg), so a plain excess-green threshold leaks
-    into the moss. Thresholding hue > 80 deg separates them.
+    Leaves are much greener than they are red (G - R about 30-80), the yellow
+    moss that grows on the soil in later frames has G close to R (G - R mostly
+    below 30), and the soil, pot and tray are red/brown (G - R < 0). So a
+    single threshold on G - R keeps the leaves.
+
+    Then label the connected components and drop the tiny ones
+    (noise). All remaining components are kept, because leaves can come out
+    disconnected when the thin stems are missed.
     """
-    hsv = rgb2hsv(rgb)
-    hue = hsv[..., 0] * 360
-    mask = (hue > 80) & (hue < 160) & (hsv[..., 1] > 0.3) & (hsv[..., 2] > 0.3)
-    mask = ndi.binary_opening(mask, structure=disk(2))
-    mask = remove_small_objects(mask, max_size=200)
-    # leaves can be disconnected (thin stems are missed), so keep every
-    # remaining component rather than just the largest one
-    return ndi.binary_fill_holes(mask)
+    x = rgb.astype(np.float64)
+    mask = (x[..., 1] - x[..., 0]) > thresh
+    labels = label(mask)
+    props = regionprops_table(labels, properties=["label", "area"])
+    keep = props["label"][props["area"] >= min_area]
+    return np.isin(labels, keep)
 
 
 def similitude_moments(mask):
-    """7 similitude (scale/translation-invariant) moments -- from HW4."""
+    """7 similitude (scale/translation-invariant) moments."""
     img = mask.astype(np.float64)
     rows, cols = np.indices(img.shape)
     m00 = img.sum()
@@ -42,54 +43,44 @@ def similitude_moments(mask):
 
 
 def pca_axes(mask):
-    """PCA on the (x,y) coordinates of plant pixels (HW4 eigen-analysis).
+    """PCA on the (x,y) coordinates of plant pixels.
 
-    Returns centroid, eigenvalues (desc), eigenvectors, and the extent of the
-    plant along each principal axis (a rotation-invariant length / width).
+    Mean-subtract the points, take the eigenvectors of their covariance
+    matrix, and rotate the points onto those axes (Y @ U). The extent of the
+    rotated points along each axis is a rotation-invariant length / width.
+    Returns centroid, eigenvalues (largest first), eigenvectors, extent.
     """
     r, c = np.nonzero(mask)
     X = np.stack([c, r], axis=1).astype(np.float64)
-    mu = X.mean(axis=0)
-    Y = X - mu
-    cov = Y.T @ Y / (len(Y) - 1)
-    vals, vecs = np.linalg.eigh(cov)
-    order = np.argsort(vals)[::-1]
-    vals, vecs = vals[order], vecs[:, order]
-    proj = Y @ vecs
-    extent = proj.max(axis=0) - proj.min(axis=0)
-    return mu, vals, vecs, extent
+    m = X.mean(axis=0)
+    Y = X - m
+    K = np.cov(Y, rowvar=False)
+    V, U = np.linalg.eig(K)
+    order = np.argsort(V)[::-1]
+    V, U = V[order], U[:, order]
+    Y_rot = Y @ U
+    extent = Y_rot.max(axis=0) - Y_rot.min(axis=0)
+    return m, V, U, extent
 
 
 def measure(mask, px_per_mm=None):
     """Return a dict of growth descriptors for one binary plant mask."""
-    area = int(mask.sum())
-    rows, cols = np.nonzero(mask)
-    hull = convex_hull_image(mask)
-    hull_area = int(hull.sum())
-    perim = perimeter(mask)
-    mu, vals, vecs, extent = pca_axes(mask)
+    # Treat the whole plant as one region (label 1) for regionprops
+    props = regionprops(mask.astype(np.uint8))[0]
+    min_r, min_c, max_r, max_c = props.bbox
+    m, V, U, extent = pca_axes(mask)
     d = dict(
-        area_px=area,
-        bbox_h=int(rows.max() - rows.min() + 1),
-        bbox_w=int(cols.max() - cols.min() + 1),
-        hull_area_px=hull_area,
-        solidity=area / hull_area,                 # area / convex hull area
-        perimeter_px=perim,
-        circularity=4 * np.pi * area / perim**2,   # 1 = perfect circle
-        pca_length=float(extent[0]),
-        pca_width=float(extent[1]),
-        elongation=float(np.sqrt(vals[0] / vals[1])),
-        orientation_deg=float(np.degrees(np.arctan2(vecs[1, 0], vecs[0, 0]))),
-        centroid_x=float(mu[0]), centroid_y=float(mu[1]),
-        diameter_px=float(2 * np.sqrt(hull_area / np.pi)),
+        area_px=int(props.area),                     # projected leaf area
+        bbox_h=int(max_r - min_r),
+        bbox_w=int(max_c - min_c),
+        convex_area_px=int(props.area_convex),       # area of the convex hull
+        centroid_x=float(m[0]), centroid_y=float(m[1]),
+        pca_length=float(extent[0]),                 # along the major axis
+        pca_width=float(extent[1]),                  # along the minor axis
+        orientation_deg=float(np.degrees(np.arctan2(U[1, 0], U[0, 0]))),
     )
     for k, v in enumerate(similitude_moments(mask)):
         d[f"sim_moment_{k+1}"] = v
     if px_per_mm:
-        d["area_mm2"] = area / px_per_mm**2
+        d["area_mm2"] = d["area_px"] / px_per_mm**2
     return d
-
-
-def boundaries(mask):
-    """All contours of the mask, each an (N,2) array of (row, col)."""
-    return find_contours(mask.astype(float), 0.5)

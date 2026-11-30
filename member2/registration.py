@@ -1,19 +1,22 @@
 """
 Image registration for plant growth frames (Team Member 2).
 
-Pipeline:  Harris corners (HW8)  ->  NCC patch matching (HW7)
-           ->  RANSAC + normalized DLT homography (HW10)  ->  warp
+Pipeline:
 
-Only numpy / scipy / scikit-image are used (no OpenCV), so every step is
-something we implemented in class.
+    1. Harris corners on the background of frame 1
+    2. NCC template search for each corner in frame k, within a bounded
+       search window
+    3. Normalized DLT homography from the matched points
+    4. Projection / reprojection error, and warping by
+       projecting every pixel of frame k forward with H
 """
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from scipy.ndimage import convolve, maximum_filter
-from skimage.transform import ProjectiveTransform, warp
 
 
 # --------------------------------------------------------------------------
-# 1. Interest points: Harris corner detector (adapted from HW8)
+# 1. Interest points: Harris corner detector
 # --------------------------------------------------------------------------
 def gaussian_kernel(sig):
     r = int(np.ceil(3 * sig))
@@ -37,11 +40,13 @@ def harris_response(gray, sigI=1.5, sigD=0.7, alpha=0.05):
     return A * C - B**2 - alpha * (A + C) ** 2
 
 
-def harris_corners(gray, n_max=500, nms_size=9, border=12, mask=None):
-    """Return (N,2) array of (row, col) corner locations.
+def harris_corners(gray, n_max=300, nms_size=9, border=12, mask=None):
+    """Return (N,2) array of (row, col) corner locations, strongest first.
 
+    Non-maximum suppression: keep a pixel only if it has the largest
+    R in its neighbourhood (and R > 0).
     mask: optional boolean array; corners are only kept where mask is True.
-          Use this to EXCLUDE the plant (it changes between frames) so that
+          Used to EXCLUDE the plant (it changes between frames) so that
           features come from the static pot rim / tray.
     """
     R = harris_response(gray)
@@ -56,39 +61,51 @@ def harris_corners(gray, n_max=500, nms_size=9, border=12, mask=None):
 
 
 # --------------------------------------------------------------------------
-# 2. Feature matching: normalized cross-correlation of patches (HW7 / HW10)
+# 2. Matching: NCC template search in a bounded search window
 # --------------------------------------------------------------------------
-def extract_patches(gray, pts, half=7):
-    P = np.array([gray[r - half:r + half + 1, c - half:c + half + 1].ravel()
-                  for r, c in pts], dtype=np.float64)
-    P -= P.mean(axis=1, keepdims=True)
-    P /= np.linalg.norm(P, axis=1, keepdims=True) + 1e-12
-    return P  # rows are zero-mean, unit-norm -> dot product == NCC
+def ncc_search(ref_gray, mov_gray, pts, half=15, radius=30, min_ncc=0.85):
+    """Find each reference corner's patch in the moving frame.
 
+    For every corner (r, c) in the reference frame, take the (2*half+1)^2
+    patch around it as a template and slide it over the moving frame within
+    +-radius pixels of (r, c), scoring each position with
 
-def match_ncc(gray1, pts1, gray2, pts2, half=7, min_ncc=0.8,
-              max_disp=60, ratio=0.9):
-    """Mutual-best NCC matches with a ratio test and a max displacement."""
-    P1 = extract_patches(gray1, pts1, half)
-    P2 = extract_patches(gray2, pts2, half)
-    S = P1 @ P2.T                                   # NCC score matrix
-    d = np.linalg.norm(pts1[:, None, :] - pts2[None, :, :], axis=2)
-    S[d > max_disp] = -1                            # frames are roughly aligned
-    best12 = S.argmax(axis=1)
-    best21 = S.argmax(axis=0)
-    matches = []
-    for i, j in enumerate(best12):
-        if best21[j] != i or S[i, j] < min_ncc:
+        NCC = sum(P' * T') / (||P'|| * ||T'||)      (P', T' = mean-subtracted)
+
+    The best-scoring position is kept
+    if its NCC is at least min_ncc.
+
+    Returns src (moving-frame x,y), dst (reference x,y), and the NCC scores.
+    """
+    H, W = ref_gray.shape
+    src, dst, scores = [], [], []
+    for r, c in pts:
+        if (r - half - radius < 0 or c - half - radius < 0 or
+                r + half + radius >= H or c + half + radius >= W):
             continue
-        row = np.sort(S[i])[::-1]
-        if len(row) > 1 and row[1] > ratio * row[0]:  # ambiguous match
-            continue
-        matches.append((i, j))
-    return np.array(matches, dtype=int).reshape(-1, 2)
+        T = ref_gray[r - half:r + half + 1, c - half:c + half + 1]
+        T = T - T.mean()
+        region = mov_gray[r - half - radius:r + half + radius + 1,
+                          c - half - radius:c + half + radius + 1]
+        # All candidate patches at once: P[i, j] is the patch whose top-left
+        # corner is at offset (i, j) in `region` (same as a double loop over every offset).
+        P = sliding_window_view(region, T.shape)
+        P = P - P.mean(axis=(2, 3), keepdims=True)
+        denom = np.linalg.norm(P, axis=(2, 3)) * np.linalg.norm(T)
+        ncc = (P * T).sum(axis=(2, 3)) / (denom + 1e-12)
+        i, j = np.unravel_index(ncc.argmax(), ncc.shape)
+        if ncc[i, j] >= min_ncc:
+            # patch centre in the moving frame = (r - radius + i, c - radius + j)
+            src.append([c - radius + j, r - radius + i])
+            dst.append([c, r])
+            scores.append(ncc[i, j])
+    return (np.array(src, float).reshape(-1, 2),
+            np.array(dst, float).reshape(-1, 2),
+            np.array(scores))
 
 
 # --------------------------------------------------------------------------
-# 3. Homography: normalized DLT (HW10) + RANSAC
+# 3. Homography: normalized DLT
 # --------------------------------------------------------------------------
 def _normalize(pts):
     mean = pts.mean(axis=0)
@@ -115,61 +132,58 @@ def fit_homography(src, dst):
 
 
 def project(H, pts):
+    """Apply H to (N,2) points: homogeneous coords -> multiply -> divide."""
     ph = np.c_[pts, np.ones(len(pts))] @ H.T
     return ph[:, :2] / ph[:, 2:3]
 
 
-def ransac_homography(src, dst, n_iter=2000, thresh=2.0, seed=0):
-    rng = np.random.default_rng(seed)
-    best_inliers = np.zeros(len(src), bool)
-    if len(src) < 4:
-        return np.eye(3), best_inliers
-    for _ in range(n_iter):
-        idx = rng.choice(len(src), 4, replace=False)
-        try:
-            H = fit_homography(src[idx], dst[idx])
-        except np.linalg.LinAlgError:
-            continue
-        err = np.linalg.norm(project(H, src) - dst, axis=1)
-        inliers = err < thresh
-        if inliers.sum() > best_inliers.sum():
-            best_inliers = inliers
-    if best_inliers.sum() < 4:
-        return np.eye(3), best_inliers
-    return fit_homography(src[best_inliers], dst[best_inliers]), best_inliers
-
-
 def reprojection_error(H, src, dst):
-    """Per-point Euclidean error in pixels (use for evaluation)."""
+    """Per-point Euclidean reprojection error in pixels."""
     return np.linalg.norm(project(H, src) - dst, axis=1)
 
 
 # --------------------------------------------------------------------------
 # 4. Put it together
 # --------------------------------------------------------------------------
-def register(ref_gray, mov_gray, ref_mask=None, mov_mask=None):
+def register(ref_gray, mov_gray, ref_mask=None, n_corners=300):
     """Estimate H mapping `mov` (x,y) coordinates into the `ref` frame.
 
-    Returns H, a dict of diagnostics (matches, inliers, errors).
+    ref_mask: True on the static background of the reference frame; corners
+              are only taken from there.
+    Returns H and a dict of diagnostics (matches, errors).
     """
-    p_ref = harris_corners(ref_gray, mask=ref_mask)
-    p_mov = harris_corners(mov_gray, mask=mov_mask)
-    m = match_ncc(mov_gray, p_mov, ref_gray, p_ref)
-    src = p_mov[m[:, 0]][:, ::-1].astype(float)   # (row,col) -> (x,y)
-    dst = p_ref[m[:, 1]][:, ::-1].astype(float)
-    H, inl = ransac_homography(src, dst)
+    p_ref = harris_corners(ref_gray, n_max=n_corners, mask=ref_mask)
+    src, dst, scores = ncc_search(ref_gray, mov_gray, p_ref)
+    info = dict(n_corners=len(p_ref), n_matches=len(src), src=src, dst=dst,
+                scores=scores, rmse_before=np.nan, rmse_after=np.nan)
+    if len(src) < 4:                    # a homography needs >= 4 points
+        print("  warning: fewer than 4 matches, frame left unregistered")
+        return np.eye(3), info
+    H = fit_homography(src, dst)
     err_before = np.linalg.norm(src - dst, axis=1)
     err_after = reprojection_error(H, src, dst)
-    info = dict(n_corners=(len(p_ref), len(p_mov)), n_matches=len(m),
-                n_inliers=int(inl.sum()), src=src, dst=dst, inliers=inl,
-                rmse_before=float(np.sqrt(np.mean(err_before[inl] ** 2))) if inl.any() else np.nan,
-                rmse_after=float(np.sqrt(np.mean(err_after[inl] ** 2))) if inl.any() else np.nan)
+    info.update(rmse_before=float(np.sqrt(np.mean(err_before ** 2))),
+                rmse_after=float(np.sqrt(np.mean(err_after ** 2))))
     return H, info
 
 
 def warp_to_ref(img, H, out_shape):
-    """Warp an image (or mask) into the reference frame using H (mov->ref)."""
-    tform = ProjectiveTransform(matrix=H)
-    order = 0 if img.dtype == bool else 1
-    return warp(img, tform.inverse, output_shape=out_shape[:2],
-                order=order, preserve_range=True)
+    """Warp an image (or mask) into the reference frame using H (mov->ref).
+
+    Forward mapping: project every pixel (x, y) of the moving image with H,
+    round to the nearest pixel, and copy its value there. Pixels that land
+    outside the output are dropped; output pixels that nothing lands on stay
+    0 / False. If two pixels land on the same spot, the later one wins.
+    (Frames here differ by a few pixels of shift, so this leaves very few
+    empty pixels.)
+    """
+    h, w = out_shape[:2]
+    ys, xs = np.indices(img.shape[:2])
+    pts = np.stack([xs.ravel(), ys.ravel()], axis=1).astype(np.float64)
+    dst = project(H, pts)
+    tx = np.round(dst[:, 0]).astype(int)
+    ty = np.round(dst[:, 1]).astype(int)
+    inside = (tx >= 0) & (tx < w) & (ty >= 0) & (ty < h)
+    out = np.zeros((h, w) + img.shape[2:], dtype=img.dtype)
+    out[ty[inside], tx[inside]] = img[ys.ravel()[inside], xs.ravel()[inside]]
+    return out
