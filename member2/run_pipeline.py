@@ -1,12 +1,9 @@
 """
-End-to-end starter for Team Member 2.
+End-to-end starter.
 
     cd cse-5524
     python member2/run_pipeline.py
 
-For every frame: segment (placeholder) -> register to frame 1 using
-background-only features -> warp mask -> measure growth. Writes a CSV and
-figures to outputs/.
 """
 import csv
 import glob
@@ -21,8 +18,8 @@ from PIL import Image
 from scipy.ndimage import binary_dilation
 
 sys.path.insert(0, os.path.dirname(__file__))
-from growth import measure, placeholder_segment  # noqa: E402
-from registration import register, warp_to_ref  # noqa: E402
+from growth import measure, placeholder_segment
+from registration import register, warp_to_ref
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES = sorted(glob.glob(os.path.join(ROOT, "CVPPP_pics", "*_rgb.png")))
@@ -40,7 +37,6 @@ def load(path):
 def main():
     ref_rgb, ref_gray = load(FRAMES[0])
     ref_mask = placeholder_segment(ref_rgb)
-    # Features only from the static background (not the growing plant):
     # dilate the plant mask and take everything outside it.
     ref_bg = ~binary_dilation(ref_mask, iterations=10)
 
@@ -65,7 +61,7 @@ def main():
               f"matches={info['n_matches']:3d}  "
               f"RMSE {info['rmse_before']:.2f} -> {info['rmse_after']:.2f}px")
 
-    # ---- Growth as a percentage (scale-free, so no pixel calibration needed)
+    # ---- Growth as a percentage
     # *_growth_pct: % change relative to frame 1 (0% at frame 1, 100% = doubled)
     # area_step_pct: % change in leaf area since the previous frame
     size_keys = ["area_px", "convex_area_px", "pca_length", "pca_width"]
