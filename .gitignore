@@ -1,0 +1,19 @@
+# Python virtual environments
+venv/
+.venv/
+
+# Python and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.ipynb_checkpoints/
+
+# Generated member 1 results
+/member1/results/
+/member1/evaluation/
+
+# macOS
+.DS_Store
