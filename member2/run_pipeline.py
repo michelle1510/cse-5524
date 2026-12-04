@@ -17,11 +17,12 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 from growth import measure, placeholder_segment
 from registration import register, warp_to_ref
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES = sorted(glob.glob(os.path.join(ROOT, "CVPPP_pics", "*_rgb.png")))
 OUT = os.path.join(ROOT, "outputs")
 os.makedirs(OUT, exist_ok=True)
@@ -43,13 +44,17 @@ def main():
     rows, overlays = [], []
     for k, path in enumerate(FRAMES):
         rgb, gray = load(path)
-        mask = placeholder_segment(rgb)
+        mask = segment(rgb)
+        if not mask.any():
+            raise ValueError(f"No plant pixels detected in frame: {path}")
         if k == 0:
             H, info = np.eye(3), dict(n_matches=0, rmse_before=0.0, rmse_after=0.0)
         else:
             H, info = register(ref_gray, gray, ref_bg)
         mask_reg = warp_to_ref(mask, H, ref_gray.shape)
         rgb_reg = warp_to_ref(rgb, H, ref_rgb.shape)
+        if not mask_reg.any():
+            raise ValueError(f"No plant pixels remain after registering frame: {path}")
 
         m = measure(mask_reg)
         m.update(frame=k + 1, file=os.path.basename(path),

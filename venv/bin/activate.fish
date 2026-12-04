@@ -33,7 +33,7 @@ end
 # Unset irrelevant variables.
 deactivate nondestructive
 
-set -gx VIRTUAL_ENV '/Users/Michelle/Library/CloudStorage/OneDrive-TheOhioStateUniversity/Year 4/CompVis/project/cse-5524/venv'
+set -gx VIRTUAL_ENV /Users/yasashwininapa/Desktop/cse-5524-project/cse-5524/venv
 
 set -gx _OLD_VIRTUAL_PATH $PATH
 set -gx PATH "$VIRTUAL_ENV/"bin $PATH
