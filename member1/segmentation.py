@@ -5,23 +5,17 @@ from scipy import ndimage as ndi
 from skimage.segmentation import find_boundaries
 
 
+#reduces sensitivity to uniform changes
 def _green_mask(rgb, threshold):
     total = rgb.sum(axis=2)
-    # Chromaticity reduces sensitivity to uniform changes in illumination.
     return (
         ((rgb[..., 1] - rgb[..., 0]) > threshold * total)
         & (rgb[..., 1] > rgb[..., 2])
         & (total > 0.18)
     )
 
-
+# gauss filtered & cleaned plant maskes
 def segment_stages(rgb, threshold=0.16, sigma=1.0, min_area=200, max_hole_area=64):
-    """Return raw, Gaussian-filtered, and cleaned boolean plant masks.
-
-    The input must be an H x W x 3 uint8 RGB image. Parameters are in
-    normalized color units (threshold), pixels (sigma), and pixels squared
-    (component and hole areas).
-    """
     rgb = np.asarray(rgb)
     if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8 or not rgb.size:
         raise ValueError("rgb must be a non-empty H x W x 3 uint8 array")
@@ -38,7 +32,7 @@ def segment_stages(rgb, threshold=0.16, sigma=1.0, min_area=200, max_hole_area=6
     keep[0] = False
     cleaned = keep[labels]
 
-    # Fill only small enclosed holes, leaving larger gaps between leaves intact.
+    # fill in small holes, if larger then leave between plants
     holes = ndi.binary_fill_holes(cleaned) & ~cleaned
     hole_labels, count = ndi.label(holes)
     hole_sizes = np.bincount(hole_labels.ravel(), minlength=count + 1)
@@ -47,14 +41,12 @@ def segment_stages(rgb, threshold=0.16, sigma=1.0, min_area=200, max_hole_area=6
     cleaned |= fill[hole_labels]
     return {"raw": raw, "filtered": filtered, "cleaned": cleaned}
 
-
+# h x w boolean masks
 def segment(rgb, **kwargs):
-    """Return an H x W boolean mask compatible with member2's pipeline."""
     return segment_stages(rgb, **kwargs)["cleaned"]
 
-
+#inner boundary pixels and img edges
 def plant_boundary(mask):
-    """Return inner boundary pixels, including boundaries at image edges."""
     mask = np.asarray(mask)
     if mask.ndim != 2 or mask.dtype != bool:
         raise ValueError("mask must be a two-dimensional boolean array")

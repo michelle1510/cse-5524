@@ -1,5 +1,4 @@
-"""Create plant masks and evaluate them against manual annotations."""
-
+"""make plant masks and eval against manual ones"""
 import argparse
 import csv
 from collections import defaultdict
