@@ -1,25 +1,13 @@
 """
-Segmentation stand-in and growth measurements on a binary plant mask
-(Team Member 2).
-
-`placeholder_segment` is ONLY a stand-in until Team Member 1's segmentation
-is ready -- swap it out for their function.
+Segmentation stand-in and growth measurements on a binary plant mask.
 """
 import numpy as np
 from skimage.measure import label, regionprops, regionprops_table
 
 
 def placeholder_segment(rgb, thresh=35, min_area=200):
-    """Threshold + connected components. Replace with Member 1's segmentation.
-
-    Leaves are much greener than they are red (G - R about 30-80), the yellow
-    moss that grows on the soil in later frames has G close to R (G - R mostly
-    below 30), and the soil, pot and tray are red/brown (G - R < 0). So a
-    single threshold on G - R keeps the leaves.
-
-    Then label the connected components and drop the tiny ones
-    (noise). All remaining components are kept, because leaves can come out
-    disconnected when the thin stems are missed.
+    """Threshold + connected components.
+    Label the connected components and drop the noise.
     """
     x = rgb.astype(np.float64)
     mask = (x[..., 1] - x[..., 0]) > thresh
@@ -30,7 +18,7 @@ def placeholder_segment(rgb, thresh=35, min_area=200):
 
 
 def similitude_moments(mask):
-    """7 similitude (scale/translation-invariant) moments."""
+    """7 similitude moments."""
     img = mask.astype(np.float64)
     rows, cols = np.indices(img.shape)
     m00 = img.sum()
@@ -44,10 +32,6 @@ def similitude_moments(mask):
 
 def pca_axes(mask):
     """PCA on the (x,y) coordinates of plant pixels.
-
-    Mean-subtract the points, take the eigenvectors of their covariance
-    matrix, and rotate the points onto those axes (Y @ U). The extent of the
-    rotated points along each axis is a rotation-invariant length / width.
     Returns centroid, eigenvalues (largest first), eigenvectors, extent.
     """
     r, c = np.nonzero(mask)

@@ -1,5 +1,5 @@
 """
-Image registration for plant growth frames (Team Member 2).
+Image registration for plant growth frames.
 
 Pipeline:
 
@@ -16,7 +16,7 @@ from scipy.ndimage import convolve, maximum_filter
 
 
 # --------------------------------------------------------------------------
-# 1. Interest points: Harris corner detector
+# 1. Interest points
 # --------------------------------------------------------------------------
 def gaussian_kernel(sig):
     r = int(np.ceil(3 * sig))
@@ -61,7 +61,7 @@ def harris_corners(gray, n_max=300, nms_size=9, border=12, mask=None):
 
 
 # --------------------------------------------------------------------------
-# 2. Matching: NCC template search in a bounded search window
+# 2. Matching
 # --------------------------------------------------------------------------
 def ncc_search(ref_gray, mov_gray, pts, half=15, radius=30, min_ncc=0.85):
     """Find each reference corner's patch in the moving frame.
@@ -105,7 +105,7 @@ def ncc_search(ref_gray, mov_gray, pts, half=15, radius=30, min_ncc=0.85):
 
 
 # --------------------------------------------------------------------------
-# 3. Homography: normalized DLT
+# 3. Homography
 # --------------------------------------------------------------------------
 def _normalize(pts):
     mean = pts.mean(axis=0)
@@ -132,7 +132,6 @@ def fit_homography(src, dst):
 
 
 def project(H, pts):
-    """Apply H to (N,2) points: homogeneous coords -> multiply -> divide."""
     ph = np.c_[pts, np.ones(len(pts))] @ H.T
     return ph[:, :2] / ph[:, 2:3]
 
@@ -143,7 +142,7 @@ def reprojection_error(H, src, dst):
 
 
 # --------------------------------------------------------------------------
-# 4. Put it together
+# 4. Register
 # --------------------------------------------------------------------------
 def register(ref_gray, mov_gray, ref_mask=None, n_corners=300):
     """Estimate H mapping `mov` (x,y) coordinates into the `ref` frame.
@@ -168,14 +167,7 @@ def register(ref_gray, mov_gray, ref_mask=None, n_corners=300):
 
 
 def warp_to_ref(img, H, out_shape):
-    """Warp an image (or mask) into the reference frame using H (mov->ref).
-
-    Forward mapping: project every pixel (x, y) of the moving image with H,
-    round to the nearest pixel, and copy its value there. Pixels that land
-    outside the output are dropped; output pixels that nothing lands on stay
-    0 / False. If two pixels land on the same spot, the later one wins.
-    (Frames here differ by a few pixels of shift, so this leaves very few
-    empty pixels.)
+    """Warp an image or mask into the reference frame using H.
     """
     h, w = out_shape[:2]
     ys, xs = np.indices(img.shape[:2])
